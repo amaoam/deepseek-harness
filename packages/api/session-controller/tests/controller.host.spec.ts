@@ -14,7 +14,13 @@ import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import SessionController from '../src/index.ts'
 import type { ApiSessionAgentController } from '../src/agent.ts'
-import { createSessionTestController, mountTestPersistence, testSessionPersistence } from './test-remote.ts'
+import {
+  attachStoredSession,
+  createSessionTestController,
+  mountTestPersistence,
+  storeSession,
+  testSessionPersistence,
+} from './test-remote.ts'
 
 const defaults = {
   defaultModelSelection: () => ({ provider: 'fixture', model: 'fixture-model' }),
@@ -93,6 +99,52 @@ describe('SessionController facade', () => {
     await stateFrames.return?.(undefined)
     await expect(controller.wait({ sessionId, afterSeq: -1, maxMessages: 10, timeoutMs: 50 }, signal))
       .resolves.toMatchObject({ reason: 'idle' })
+  })
+
+  it('keeps a disposed Session in the list as an unavailable cold row', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await mountAgentLoopTestHarness(ctx)
+    const sessionId = brandString<SessionId>('disposed-cold-row')
+    const header: SessionHeader = {
+      version: SESSION_FORMAT_VERSION,
+      id: sessionId,
+      createdAt: 1,
+      cwd: '/workspace',
+      isSeeded: false,
+    }
+    await mountTestPersistence(ctx)
+    const gateway: Partial<TypertGatewayService> = { getPendingRemoteEvents: () => [] }
+    ctx.provide('typertGateway', gateway as TypertGatewayService)
+    const controller = await createSessionTestController(ctx, defaults)
+    await storeSession(ctx, header)
+    const owner = await ctx.use({
+      inject: ['sessions', 'sessionData'],
+      async apply(owner) {
+        await attachStoredSession(owner, sessionId)
+      },
+    })
+    const added = vi.fn()
+    const removed = vi.fn()
+    ctx.on('api-session/added', added)
+    ctx.on('api-session/removed', removed)
+
+    await owner.dispose()
+
+    expect(removed).not.toHaveBeenCalled()
+    expect(added).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId,
+      agentAvailable: false,
+      running: false,
+    }))
+    const signal = new AbortController().signal
+    const result = await controller.list({}, signal)
+    expect(result.items.find(item => item.sessionId === sessionId)).toMatchObject({
+      sessionId,
+      agentAvailable: false,
+      running: false,
+    })
   })
 
   it('owns Host service methods and publishes Agent lifecycle projections', async () => {

@@ -170,7 +170,10 @@ export class SessionController extends TypertRemoteService {
       ctx.emit('api-session/added', this.listState.summaryFor(session))
     })
     ctx.on('session/disposed', (session) => {
-      ctx.emit('api-session/removed', session.id)
+      // Disposal only releases the live handle; the persisted Session remains a
+      // cold list row. Upsert that row instead of removing it so clients keep
+      // the Session visible and followable after its Agent or handle unloads.
+      ctx.emit('api-session/added', this.listState.summaryFor(session))
     })
     const publishAgentAvailability = ({ agent }: { agent: Agent }): undefined => {
       if (ctx.sessions.get(agent.id) === agent.session) {
